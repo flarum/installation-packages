@@ -9,10 +9,14 @@
 # the markdown table block is rewritten; the rest of the file is untouched.
 #
 # Usage:
-#   FLARUM_VERSION=v2.0.0-rc.5 \
-#   PACKAGES_DIR=packages/v2.x/v2.0.0-rc.5 \
+#   FLARUM_VERSION=v2.1.0 \
+#   PACKAGES_DIR=dist \
 #   INSTALL_MD=/path/to/docs/install.md \
 #   bin/update-docs-table.sh
+#
+# The links point at the assets of the GitHub release for the version
+# (DOWNLOAD_BASE, default
+# https://github.com/flarum/installation-packages/releases/download/<version>).
 #
 # The version label shown in the first column is the major line (e.g. 2.x).
 
@@ -32,7 +36,7 @@ IFS='.' read -ra parts <<< "$version_no_v"
 major_line="${parts[0]}.x"
 display_version="$version_no_v"
 
-repo_raw="https://github.com/flarum/installation-packages/raw/main"
+DOWNLOAD_BASE=${DOWNLOAD_BASE:-https://github.com/flarum/installation-packages/releases/download/$full_version}
 
 # Build the table rows from the files present in PACKAGES_DIR.
 # File format: flarum-<full_version>[-no-public-dir]-php<X>.<zip|tar.gz>
@@ -73,7 +77,7 @@ for file in $sorted_files; do
     *.tar.gz) type="TAR.GZ" ;;
   esac
 
-  url="$repo_raw/$PACKAGES_DIR/$file"
+  url="$DOWNLOAD_BASE/$file"
   rows+="| $display_version | $php | $public | $type | [$file]($url) |"$'\n'
 done
 

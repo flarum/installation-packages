@@ -1,93 +1,208 @@
-# The name is used in flarum/framework/.github/workflows/prepare-release.yml
+# The name is used in flarum/framework/.github/workflows/build-install-packages.yml
 name: Build Flarum Install Packages
 
 on:
   workflow_dispatch:
     inputs:
       flarum_version:
-        description: 'Flarum Version'
+        description: 'Flarum version (e.g. v2.1.0)'
         required: true
         type: string
       php_versions:
-        description: 'PHP Versions'
+        description: 'PHP versions, space separated (empty: the list for the major line in versions.json)'
+        required: false
+        type: string
+      publish:
+        description: 'Publish the release and update the docs (off: build and test only)'
+        required: false
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      flarum_version:
         required: true
         type: string
+      php_versions:
+        required: false
+        type: string
+      publish:
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One run per Flarum version at a time; a second run waits instead of racing
+# the first to update the release.
+concurrency:
+  group: build-install-packages-${{ inputs.flarum_version }}
+  cancel-in-progress: false
 
 jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.vars.outputs.version }}
+      major: ${{ steps.vars.outputs.major }}
+      php: ${{ steps.vars.outputs.php }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve version and PHP versions
+        id: vars
+        env:
+          FLARUM_VERSION: ${{ inputs.flarum_version }}
+          PHP_VERSIONS: ${{ inputs.php_versions }}
+        run: |
+          VERSION="v${FLARUM_VERSION#v}"
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::'$FLARUM_VERSION' is not a Flarum version."
+            exit 1
+          fi
+          MAJOR="${VERSION#v}"; MAJOR="${MAJOR%%.*}"
+          if [ -n "${PHP_VERSIONS// /}" ]; then
+            PHP=$(jq -cn --arg v "$PHP_VERSIONS" '$v | split(" ") | map(select(length > 0))')
+          else
+            PHP=$(jq -c --arg m "$MAJOR" '.[$m].php // empty' versions.json)
+            if [ -z "$PHP" ]; then
+              echo "::error::versions.json lists no PHP versions for Flarum $MAJOR.x; pass php_versions."
+              exit 1
+            fi
+          fi
+          {
+            echo "version=$VERSION"
+            echo "major=$MAJOR"
+            echo "php=$PHP"
+          } >> "$GITHUB_OUTPUT"
+          echo "Flarum $VERSION, PHP $PHP" >> "$GITHUB_STEP_SUMMARY"
+
+  # Build each archive on the PHP version it is for, then install it and load
+  # the forum before it can be published.
   build:
+    name: PHP ${{ matrix.php }} - ${{ matrix.bundle.label }}
+    needs: prepare
     runs-on: ubuntu-latest
 
     strategy:
-      # Each matrix job commits + pushes to `main` at the end of `build.sh`. If
-      # they run in parallel, all but the first push will be rejected with
-      # `cannot lock ref 'refs/heads/main'` because the remote has moved. Serialize.
-      max-parallel: 1
+      fail-fast: false
       matrix:
+        php: ${{ fromJSON(needs.prepare.outputs.php) }}
         bundle:
-          # Bundle with no package manager.
-          # Not needed for now. Those who do not wish to use the package manager, may install from the CLI.
-          # - name: default
-          #   value: default
-
           # Bundle with the extension manager.
-          - name: ''
+          - label: default
+            name: ''
+            value: flarum/extension-manager
+          # The extension manager and no public directory (mostly for shared hosting).
+          - label: no-public-dir
+            name: no-public-dir
             value: flarum/extension-manager
 
-          # A bundle with the extension manager and no public directory/path (mostly for shared hosting).
-          - name: no-public-dir
-            value: flarum/extension-manager
-
-    name: Build Flarum ${{ inputs.flarum_version }} - ${{ matrix.bundle.name }} Bundle - PHP ${{ inputs.php_versions }}
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
-          php-version: 8.4
+          php-version: ${{ matrix.php }}
           coverage: none
-          extensions: curl, dom, gd, json, mbstring, openssl, pdo_mysql, tokenizer, zip
+          extensions: curl, dom, fileinfo, gd, json, mbstring, openssl, pdo_mysql, tokenizer, zip
           tools: composer:v2
 
-      - name: Run Build Script
+      - name: Build
         run: bin/build.sh
         env:
-          FLARUM_VERSION: ${{ inputs.flarum_version }}
-          PHP_VERSIONS: ${{ inputs.php_versions }}
+          FLARUM_VERSION: ${{ needs.prepare.outputs.version }}
+          PHP_VERSION: ${{ matrix.php }}
           BUNDLE_NAME: ${{ matrix.bundle.name }}
           BUNDLE_VALUE: ${{ matrix.bundle.value }}
+          OUTPUT_DIR: dist
 
-  # After all packages for this version are built and committed, open a PR to
-  # flarum/docs updating the install.md download table to point at them.
+      - name: Smoke test the .zip
+        run: bin/smoke-test.sh dist/*.zip
+
+      - name: Smoke test the .tar.gz
+        run: bin/smoke-test.sh dist/*.tar.gz
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-php${{ matrix.php }}-${{ matrix.bundle.label }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publish every archive as the assets of the release for this version. Only
+  # runs when every archive built and passed its smoke test.
+  publish:
+    name: Publish release
+    needs: [prepare, build]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        run: bin/publish-release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLARUM_VERSION: ${{ needs.prepare.outputs.version }}
+          PACKAGES_DIR: dist
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+  # Open a PR to flarum/docs pointing the install.md download table at the new
+  # release, and merge it.
   docs-pr:
-    needs: build
+    name: Update docs
+    needs: [prepare, publish]
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out installation-packages (for the built files + generator)
+      - name: Check out installation-packages (for the generator)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Check out the ref the workflow ran on: the `build` job committed the
-          # freshly-built packages to it, and it carries the generator script.
-          ref: ${{ github.ref }}
 
-      - name: Derive version paths
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Derive docs paths
         id: vars
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          MAJOR: ${{ needs.prepare.outputs.major }}
         run: |
-          FULL="v${FLARUM_VERSION#v}"
-          MAJOR="${FULL#v}"; MAJOR="${MAJOR%%.*}.x"
-          echo "full=$FULL" >> "$GITHUB_OUTPUT"
-          echo "major=$MAJOR" >> "$GITHUB_OUTPUT"
-          echo "packages_dir=packages/v$MAJOR/$FULL" >> "$GITHUB_OUTPUT"
+          echo "full=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "major=$MAJOR.x" >> "$GITHUB_OUTPUT"
           # 2.x is the current (unversioned) docs; older majors are versioned.
-          if [ "$MAJOR" = "2.x" ]; then
+          if [ "$MAJOR" = "2" ]; then
             echo "install_md=docs/install.md" >> "$GITHUB_OUTPUT"
           else
-            echo "install_md=versioned_docs/version-$MAJOR/install.md" >> "$GITHUB_OUTPUT"
+            echo "install_md=versioned_docs/version-$MAJOR.x/install.md" >> "$GITHUB_OUTPUT"
           fi
-        env:
-          FLARUM_VERSION: ${{ inputs.flarum_version }}
 
       # Mint a short-lived token from the flarum GitHub App so we can open a PR
       # in the separate flarum/docs repo. Requires the DOCS_APP_ID and
@@ -110,11 +225,11 @@ jobs:
           path: docs-repo
 
       - name: Regenerate the download table
-        run: |
-          FLARUM_VERSION='${{ inputs.flarum_version }}' \
-          PACKAGES_DIR='${{ steps.vars.outputs.packages_dir }}' \
-          INSTALL_MD='docs-repo/${{ steps.vars.outputs.install_md }}' \
-          bin/update-docs-table.sh
+        env:
+          FLARUM_VERSION: ${{ steps.vars.outputs.full }}
+          PACKAGES_DIR: dist
+          INSTALL_MD: docs-repo/${{ steps.vars.outputs.install_md }}
+        run: bin/update-docs-table.sh
 
       - name: Open PR to flarum/docs
         id: docs-pr
@@ -127,7 +242,7 @@ jobs:
           commit-message: "Update ${{ steps.vars.outputs.major }} install download links for ${{ steps.vars.outputs.full }}"
           title: "Update ${{ steps.vars.outputs.major }} install download links for ${{ steps.vars.outputs.full }}"
           body: |
-            Updates the install archive download table for **${{ steps.vars.outputs.major }}** to point at the newly built packages for `${{ steps.vars.outputs.full }}`.
+            Updates the install archive download table for **${{ steps.vars.outputs.major }}** to point at the release assets for `${{ steps.vars.outputs.full }}`.
 
             Generated automatically by the `flarum/installation-packages` build workflow.
           delete-branch: true
