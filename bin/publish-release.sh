@@ -10,8 +10,11 @@
 #   FLARUM_VERSION=v2.1.0 PACKAGES_DIR=dist bin/publish-release.sh
 #
 # PACKAGES_DIR holds the archives and, under meta/, the build details that
-# bin/build.sh writes. Needs the gh CLI with a token that can write releases
-# (GH_TOKEN), and GITHUB_REPOSITORY. RUN_URL, if set, is linked from the notes.
+# bin/build.sh writes. The composer.json and composer.lock of every archive are
+# published as composer-locks.tar.gz, which bin/refresh-plan.sh audits.
+#
+# Needs the gh CLI with a token that can write releases (GH_TOKEN), and
+# GITHUB_REPOSITORY. RUN_URL, if set, is linked from the notes.
 
 set -euo pipefail
 
@@ -32,6 +35,11 @@ if [[ ${#archives[@]} -eq 0 ]]; then
   echo "No archives in $PACKAGES_DIR" >&2
   exit 1
 fi
+
+# --- Lock files -------------------------------------------------------------
+
+[[ -d meta/locks ]] || { echo "No lock files in $PACKAGES_DIR/meta/locks" >&2; exit 1; }
+tar -czf composer-locks.tar.gz -C meta/locks .
 
 # --- Checksums --------------------------------------------------------------
 
@@ -102,11 +110,11 @@ fi
 title="Flarum $VERSION"
 if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
   echo "Updating release $TAG"
-  gh release upload "$TAG" "${archives[@]}" SHA256SUMS --repo "$REPO" --clobber
+  gh release upload "$TAG" "${archives[@]}" composer-locks.tar.gz SHA256SUMS --repo "$REPO" --clobber
   # Delete assets this build did not produce.
   while read -r asset; do
     keep=false
-    for f in "${archives[@]}" SHA256SUMS; do
+    for f in "${archives[@]}" composer-locks.tar.gz SHA256SUMS; do
       [[ "$asset" == "$f" ]] && keep=true
     done
     if [[ "$keep" == false ]]; then
@@ -118,7 +126,7 @@ if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
     --prerelease="$prerelease" --latest="$latest"
 else
   echo "Creating release $TAG"
-  gh release create "$TAG" "${archives[@]}" SHA256SUMS --repo "$REPO" \
+  gh release create "$TAG" "${archives[@]}" composer-locks.tar.gz SHA256SUMS --repo "$REPO" \
     --target "${GITHUB_SHA:-main}" --title "$title" --notes-file "$notes" \
     --prerelease="$prerelease" --latest="$latest"
 fi

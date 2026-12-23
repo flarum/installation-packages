@@ -25,7 +25,7 @@ See [Installing by unpacking an archive](https://docs.flarum.org/install#install
 
 ## How the archives are built
 
-The [build workflow](.github/workflows/build.yml) runs when Flarum publishes a release, or by hand. For each PHP version and layout it:
+The [build workflow](.github/workflows/build.yml) runs when Flarum publishes a release, from the refresh workflow, or by hand. For each PHP version and layout it:
 
 1. builds the archive on that PHP version ([`bin/build.sh`](bin/build.sh)): the skeleton released with the Flarum version, `flarum/core` pinned to that version, and the newest compatible dependencies;
 2. fails if `composer audit` reports a security advisory for any locked package;
@@ -33,9 +33,19 @@ The [build workflow](.github/workflows/build.yml) runs when Flarum publishes a r
 
 When every archive passes, they are published as the assets of the release for that version ([`bin/publish-release.sh`](bin/publish-release.sh)), and the download table in the Flarum docs is updated ([`bin/update-docs-table.sh`](bin/update-docs-table.sh)).
 
+### Keeping the archives current
+
+An archive is a snapshot: its dependencies do not change after it is built. The [refresh workflow](.github/workflows/refresh.yml) runs daily ([`bin/refresh-plan.sh`](bin/refresh-plan.sh)). For the latest release of each major line it builds the archives again when:
+
+- there is no release for it here yet (a new Flarum release);
+- its archives are 7 days old;
+- `composer audit` reports an advisory for the `composer.lock` of any archive (each release carries them in `composer-locks.tar.gz`).
+
+A rebuild replaces the assets of the release, so the download links stay the same.
+
 The PHP versions for each major line are in [`versions.json`](versions.json).
 
-To build and test without publishing, run the workflow with **Publish** turned off. To build one archive locally on the PHP you have installed:
+To build and test without publishing, run the build workflow with **Publish** turned off. To build one archive locally on the PHP you have installed:
 
 ```sh
 FLARUM_VERSION=v2.1.0 BUNDLE_NAME=no-public-dir OUTPUT_DIR=dist bin/build.sh

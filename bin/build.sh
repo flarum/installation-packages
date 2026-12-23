@@ -24,6 +24,9 @@
 #   $OUTPUT_DIR/flarum-<version>[-<bundle>]-php<X.Y>.zip
 #   $OUTPUT_DIR/flarum-<version>[-<bundle>]-php<X.Y>.tar.gz
 #   $OUTPUT_DIR/meta/flarum-<version>[-<bundle>]-php<X.Y>.json  (build details)
+#   $OUTPUT_DIR/meta/locks/flarum-<version>[-<bundle>]-php<X.Y>/composer.{json,lock}
+#     (published with the release, so the refresh workflow can audit the
+#     archives without downloading them)
 #
 # The build fails if Composer resolves a flarum/core other than the requested
 # release, or if `composer audit` reports a security advisory for any locked
@@ -210,6 +213,9 @@ php -r '
     "packages" => count($lock["packages"]),
   ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES).PHP_EOL);
 ' "$OUTPUT_DIR/meta/$FILE_NAME.json" "$CORE_VERSION" "$SKELETON_VERSION" "$PHP_RUNNING" "$BUNDLE_NAME"
+
+mkdir -p "$OUTPUT_DIR/meta/locks/$FILE_NAME"
+cp composer.json composer.lock "$OUTPUT_DIR/meta/locks/$FILE_NAME/"
 
 step "built $FILE_NAME (core $CORE_VERSION, skeleton $SKELETON_VERSION)"
 ls -l "$OUTPUT_DIR/$FILE_NAME".*
