@@ -1,227 +1,205 @@
-#!/bin/bash -l
+#!/usr/bin/env bash
+#
+# Builds the installation archives (.zip and .tar.gz) of one Flarum release,
+# for one bundle, on the PHP version this script runs under.
+#
+# Usage:
+#   FLARUM_VERSION=v2.1.0 \
+#   BUNDLE_NAME=no-public-dir \
+#   BUNDLE_VALUE=flarum/extension-manager \
+#   OUTPUT_DIR=dist \
+#   bin/build.sh
+#
+# FLARUM_VERSION  The flarum/core release to package (v2.1.0, 2.0.0-rc.1).
+# BUNDLE_NAME     '' for the default layout, 'no-public-dir' to move the
+#                 contents of public/ to the root (for shared hosting).
+# BUNDLE_VALUE    Extra packages to require, space separated ('default' for
+#                 none). Optional, default flarum/extension-manager.
+# OUTPUT_DIR      Where to write the archives. Optional, default dist.
+# PHP_VERSION     Optional. When set, the build fails unless the running PHP
+#                 is that version, so an archive is never labelled with a PHP
+#                 version it was not resolved on.
+#
+# Writes:
+#   $OUTPUT_DIR/flarum-<version>[-<bundle>]-php<X.Y>.zip
+#   $OUTPUT_DIR/flarum-<version>[-<bundle>]-php<X.Y>.tar.gz
+#   $OUTPUT_DIR/meta/flarum-<version>[-<bundle>]-php<X.Y>.json  (build details)
+#
+# The build fails if Composer resolves a flarum/core other than the requested
+# release, or if `composer audit` reports a security advisory for any locked
+# package.
 
-# exit on error.
-set -e
+set -euo pipefail
 
-# The major line for a version, e.g. "1.8.3" or "2.0.0-rc.1" -> "2.x".
-# Used for grouping packages under packages/v<major>/.
-get_major_line() {
-    local FLARUM_VERSION="$1"
-
-    # Remove the leading 'v' if it exists
-    local version=${FLARUM_VERSION#v}
-
-    # Pick the major version number
-    IFS='.' read -ra version_parts <<< "$version"
-    local major=${version_parts[0]}
-
-    echo "$major.x"
-}
-
-# The full version with a single leading 'v', e.g. "v2.0.0-rc.1".
-# Used for naming the package files and their directory so each release is
-# retained with its exact version.
-get_full_version() {
-    local FLARUM_VERSION="$1"
-    echo "v${FLARUM_VERSION#v}"
-}
-
-# get the stability tag from the version number, e.g. "2.0.0-rc.1" -> "rc".
-# Empty for stable releases.
-get_stability_tag() {
-    local FLARUM_VERSION="$1"
-
-    # Define stability tags
-    local stabilityTags=("alpha" "beta" "rc" "dev")
-    local stability=""
-
-    # Check for stability suffix
-    for tag in "${stabilityTags[@]}"; do
-        if [[ $FLARUM_VERSION == *"-$tag"* ]]; then
-            stability=$tag
-            break
-        fi
-    done
-
-    # Return the stability tag
-    echo "$stability"
-}
+: "${FLARUM_VERSION:?FLARUM_VERSION is required (e.g. v2.1.0)}"
+BUNDLE_NAME=${BUNDLE_NAME:-}
+BUNDLE_VALUE=${BUNDLE_VALUE:-flarum/extension-manager}
+OUTPUT_DIR=${OUTPUT_DIR:-dist}
 
 style='\e[47;1;31m'
 reset='\e[0;10m'
+step() { echo -e "$style - $* $reset"; }
 
-# Setup Git.
-echo -e "$style - setting up git $reset"
-git config user.name 'flarum-bot'
-git config user.email 'bot@flarum.org'
+# In-place sed that works with both GNU sed (CI) and BSD sed (macOS).
+sed_inplace() {
+  local file="${*: -1}"
+  sed -i.bak "$@"
+  rm -f "$file.bak"
+}
 
-# Set installation workspace directory.
-TMP_WORKSPACE=installation_workspace
+# --- Versions ---------------------------------------------------------------
 
-# Set packages to require later based on bundle value.
-COMPOSER_PACKAGES=""
-if [[ "$BUNDLE_VALUE" != "default" ]]; then
-  for p in $BUNDLE_VALUE; do
-    if [[ ${p} != *":"* ]]; then
-      COMPOSER_PACKAGES="${COMPOSER_PACKAGES} ${p}:*"
-    else
-      COMPOSER_PACKAGES="${COMPOSER_PACKAGES} ${p}"
-    fi;
-  done
-fi
+# v2.0.0-rc.1 -> 2.0.0-rc.1
+CORE_VERSION=${FLARUM_VERSION#v}
+# -> v2.0.0-rc.1, used in file names
+FULL_VERSION="v$CORE_VERSION"
+# -> 2
+MAJOR=${CORE_VERSION%%.*}
 
-# From the tag name (e.g. v1.8.3 or v2.0.0-rc.1) derive:
-#  - the major line (2.x) for grouping and the Composer constraint
-#  - the full version (v2.0.0-rc.1) for naming the retained packages
-#  - the stability tag (rc), passed to Composer via --stability
-FLARUM_MAJOR_LINE=$(get_major_line $FLARUM_VERSION)
-FLARUM_FULL_VERSION=$(get_full_version $FLARUM_VERSION)
-STABILITY_TAG=$(get_stability_tag $FLARUM_VERSION)
-# The exact flarum/core version to package, without the leading 'v' (2.0.0-rc.1).
-FLARUM_CORE_VERSION=${FLARUM_FULL_VERSION#v}
-
-# default to stable if empty
-if [ -z "$STABILITY_TAG" ]; then
-    STABILITY_TAG="stable"
-fi
-
-shopt -s dotglob
-
-for php in $PHP_VERSIONS; do
-  echo -e "$style - building for $php $reset"
-
-  # Emulate PHP version.
-  composer --global config platform.php $php
-
-  # Setup an isolated workspace.
-  echo -e "$style - setting up isolated workspace $reset"
-  mkdir $TMP_WORKSPACE
-  cd $TMP_WORKSPACE
-
-  # Install Flarum.
-  echo -e "$style - installing Flarum... $reset"
-  # Build the constraint from the major line: 2.x -> ^2.0. Stability (e.g. rc)
-  # is expressed via --stability, NOT baked into the constraint — `^2.0-rc` is
-  # not a valid constraint and fails on some Composer versions.
-  FLARUM_COMPOSER_VERSION=${FLARUM_MAJOR_LINE//.x/.0}
-  # Use the newest skeleton released at or before the requested version: a
-  # later skeleton may require a newer core or bundle other extensions. The
-  # skeleton can carry a fourth version part (v1.8.23.1), hence `.9999` for
-  # stable releases; pre-release versions cannot take a fourth part.
-  if [[ "$STABILITY_TAG" == "stable" ]]; then
-    SKELETON_MAX_VERSION="$FLARUM_CORE_VERSION.9999"
-  else
-    SKELETON_MAX_VERSION="$FLARUM_CORE_VERSION"
+# Stability for Composer: the pre-release tag (alpha, beta, rc, dev) or stable.
+STABILITY=stable
+for tag in alpha beta rc dev; do
+  if [[ "$CORE_VERSION" == *"-$tag"* ]]; then
+    STABILITY=$tag
+    break
   fi
-  composer create-project "flarum/flarum:^$FLARUM_COMPOSER_VERSION <=$SKELETON_MAX_VERSION" . --no-dev --stability=$STABILITY_TAG --no-install
-
-  # Install additional Extensions.
-  if [[ "$COMPOSER_PACKAGES" != "" ]]; then
-    echo -e "$style - installing bundle $BUNDLE_NAME $reset"
-
-    composer require $COMPOSER_PACKAGES --no-interaction --no-update
-  fi
-
-  # Make sure prefer-stable is set to true.
-  composer config prefer-stable true
-  composer config minimum-stability $STABILITY_TAG
-
-  # Resolve and install the dependencies, pinning flarum/core to the requested
-  # release. `--with` is a temporary constraint for this resolution only: the
-  # shipped composer.json keeps its `^X.0` requirement, so the bundled
-  # extension manager can still update the forum later. Without the pin the
-  # build would install the newest release of the major line, whatever
-  # version was asked for.
-  echo -e "$style - resolving dependencies for flarum/core $FLARUM_CORE_VERSION $reset"
-  composer update --no-dev --no-interaction --with=flarum/core:$FLARUM_CORE_VERSION
-
-  # Refuse to package anything other than the requested release.
-  INSTALLED_CORE_VERSION=$(php -r '
-    foreach (json_decode(file_get_contents("composer.lock"), true)["packages"] as $p) {
-      if ($p["name"] === "flarum/core") { echo ltrim($p["version"], "v"); }
-    }')
-  if [[ "$INSTALLED_CORE_VERSION" != "$FLARUM_CORE_VERSION" ]]; then
-    echo "::error::Requested flarum/core $FLARUM_CORE_VERSION but resolved '$INSTALLED_CORE_VERSION'."
-    exit 1
-  fi
-
-  # Suffix if the bundle is not empty
-  BUNDLE_SUFFIX=""
-  if [[ "$BUNDLE_NAME" != "" ]]; then
-    BUNDLE_SUFFIX="-${BUNDLE_NAME}"
-  fi
-
-  # Set file name and destination path. Packages are named with their exact
-  # version and grouped by major line, so every release is retained:
-  #   packages/v2.x/v2.0.0-rc.1/flarum-v2.0.0-rc.1-no-public-dir-php8.3.zip
-  FILE_NAME=flarum-$FLARUM_FULL_VERSION$BUNDLE_SUFFIX-php$php
-  FILE_DESTINATION=packages/v$FLARUM_MAJOR_LINE/$FLARUM_FULL_VERSION
-
-  # If the bundle name is `no-public-dir` we will modify the skeleton to remove the public directory.
-  if [[ "$BUNDLE_NAME" == "no-public-dir" ]]; then
-    # Move everything from the public directory to the root.
-    mv public/* .
-
-    # Remove the public directory from the site.php file (__DIR__.'/public' => __DIR__).
-    sed -i "s/__DIR__.'\/public'/__DIR__/g" site.php
-
-    # Point the require in index.php to the correct location of site.php (../site.php => ./site.php).
-    sed -i 's/\.\.\/site\.php/\.\/site\.php/g' index.php
-
-    # Remove the public directory.
-    rm -R public
-
-    # Uncomment protection rules in .htaccess which begin with the line `  # <!-- BEGIN EXPOSED RESOURCES PROTECTION -->`
-    # and end with the line `  # <!-- END EXPOSED RESOURCES PROTECTION -->`
-    sed -i '/# <!-- BEGIN EXPOSED RESOURCES PROTECTION -->/,/# <!-- END EXPOSED RESOURCES PROTECTION -->/ s/# //' .htaccess
-    # now delete the begin and end comments
-    sed -i '/<!-- BEGIN EXPOSED RESOURCES PROTECTION -->/d' .htaccess
-    sed -i '/<!-- END EXPOSED RESOURCES PROTECTION -->/d' .htaccess
-
-    # Uncomment protection rules in .nginx.conf which begin with the line `# <!-- BEGIN EXPOSED RESOURCES PROTECTION -->`
-    # and end with the line `# <!-- END EXPOSED RESOURCES PROTECTION -->`
-    sed -i '/# <!-- BEGIN EXPOSED RESOURCES PROTECTION -->/,/# <!-- END EXPOSED RESOURCES PROTECTION -->/ s/# //' .nginx.conf
-    # now delete the begin and end comments
-    sed -i '/<!-- BEGIN EXPOSED RESOURCES PROTECTION -->/d' .nginx.conf
-    sed -i '/<!-- END EXPOSED RESOURCES PROTECTION -->/d' .nginx.conf
-
-    # Set `Disallow sensitive directories` to true in web.config
-    sed -i 's/<rule name="Disallow sensitive directories" enabled="false"/<rule name="Disallow sensitive directories" enabled="true"/g' web.config
-  fi
-
-  # Before zipping, set the permissions: directories 755, files 644, and only
-  # the CLI entry points executable.
-  find . -type d -exec chmod 755 {} +
-  find . -type f -exec chmod 644 {} +
-  chmod 755 flarum vendor/bin/*
-
-  # Create installation packages.
-  # tar.gz format.
-  tar -czf ../$FILE_NAME.tar.gz --owner=www-data --group=www-data * > /dev/null
-  # zip format.
-  zip -r ../$FILE_NAME.zip *
-
-  # Move package to the flarum version folder.
-  cd ../
-  mkdir -p $FILE_DESTINATION
-  mv $FILE_NAME.* $FILE_DESTINATION/
-
-  # Track new packages.
-  git add $FILE_DESTINATION/*
-
-  # Delete workspace.
-  rm -R $TMP_WORKSPACE
 done
 
-BUNDLE_NAME_OR_DEFAULT=$BUNDLE_NAME
-
-if [[ "$BUNDLE_NAME_OR_DEFAULT" == "" ]]; then
-  BUNDLE_NAME_OR_DEFAULT="default"
+PHP_RUNNING=$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
+if [[ -n "${PHP_VERSION:-}" && "$PHP_VERSION" != "$PHP_RUNNING" ]]; then
+  echo "::error::Asked to build for PHP $PHP_VERSION, but php is $PHP_RUNNING."
+  exit 1
 fi
 
-# Commit package.
-git commit -m "Installation packages for Flarum $FLARUM_FULL_VERSION ($BUNDLE_NAME_OR_DEFAULT)" -a
+BUNDLE_SUFFIX=${BUNDLE_NAME:+-$BUNDLE_NAME}
+FILE_NAME="flarum-$FULL_VERSION$BUNDLE_SUFFIX-php$PHP_RUNNING"
 
-# Push while rebasing to avoid conflicts.
-git pull --rebase
-git push
+mkdir -p "$OUTPUT_DIR/meta"
+OUTPUT_DIR=$(cd "$OUTPUT_DIR" && pwd)
+
+# The project is built in its own directory, so nothing else in the workspace
+# (such as Composer's output) ends up in the archives.
+WORKSPACE=$(mktemp -d)
+trap 'rm -rf "$WORKSPACE"' EXIT
+mkdir "$WORKSPACE/flarum"
+cd "$WORKSPACE/flarum"
+
+# --- Install ----------------------------------------------------------------
+
+step "building $FILE_NAME"
+
+# The skeleton: the newest one released at or before the requested version. A
+# later skeleton may require a newer core or bundle other extensions. A
+# skeleton can carry a fourth version part (v1.8.23.1), hence `.9999` for
+# stable releases; pre-release versions cannot take a fourth part. The
+# stability is passed with --stability: `^2.0-rc` is not a valid constraint.
+if [[ "$STABILITY" == "stable" ]]; then
+  SKELETON_MAX_VERSION="$CORE_VERSION.9999"
+else
+  SKELETON_MAX_VERSION="$CORE_VERSION"
+fi
+composer create-project "flarum/flarum:^$MAJOR.0 <=$SKELETON_MAX_VERSION" . \
+  --no-dev --no-install --no-interaction --stability="$STABILITY" 2>&1 | tee "$WORKSPACE/create-project.log"
+SKELETON_VERSION=$(sed -nE 's/^Installing flarum\/flarum \(v?([^)]+)\).*/\1/p' "$WORKSPACE/create-project.log" | head -1)
+
+if [[ "$BUNDLE_VALUE" != "default" ]]; then
+  step "adding bundle packages: $BUNDLE_VALUE"
+  packages=()
+  for p in $BUNDLE_VALUE; do
+    [[ "$p" == *:* ]] && packages+=("$p") || packages+=("$p:*")
+  done
+  composer require "${packages[@]}" --no-update --no-interaction
+fi
+
+composer config prefer-stable true
+composer config minimum-stability "$STABILITY"
+
+# Pin flarum/core with a temporary constraint for this resolution only: the
+# shipped composer.json keeps its `^X.0` requirement, so the bundled extension
+# manager can still update the forum later.
+step "resolving dependencies for flarum/core $CORE_VERSION on PHP $PHP_RUNNING"
+composer update --no-dev --no-interaction --with="flarum/core:$CORE_VERSION"
+
+# Refuse to package anything other than the requested release.
+locked_version() {
+  php -r '
+    foreach (json_decode(file_get_contents("composer.lock"), true)["packages"] as $p) {
+      if ($p["name"] === $argv[1]) { echo ltrim($p["version"], "v"); }
+    }' "$1"
+}
+INSTALLED_CORE_VERSION=$(locked_version flarum/core)
+if [[ "$INSTALLED_CORE_VERSION" != "$CORE_VERSION" ]]; then
+  echo "::error::Requested flarum/core $CORE_VERSION but resolved '$INSTALLED_CORE_VERSION'."
+  exit 1
+fi
+
+# Composer already refuses to install versions with known advisories, unless
+# the skeleton's `audit.ignore` lists them. Audit the lock as well, so the
+# build stops if anything slips through.
+step "auditing locked packages"
+composer audit --locked --no-interaction --abandoned=report
+
+# --- Layout -----------------------------------------------------------------
+
+# The no-public-dir bundle moves the contents of public/ to the root, for hosts
+# where the document root cannot be changed, and enables the rules that keep
+# the rest of the install out of reach.
+if [[ "$BUNDLE_NAME" == "no-public-dir" ]]; then
+  step "moving public/ to the root"
+  shopt -s dotglob
+  mv public/* .
+  shopt -u dotglob
+  rmdir public
+
+  # __DIR__.'/public' => __DIR__
+  sed_inplace "s/__DIR__.'\/public'/__DIR__/g" site.php
+  # ../site.php => ./site.php
+  sed_inplace 's/\.\.\/site\.php/\.\/site\.php/g' index.php
+
+  # Uncomment the protection rules between the BEGIN/END EXPOSED RESOURCES
+  # PROTECTION markers, then drop the markers.
+  for conf in .htaccess .nginx.conf; do
+    sed_inplace '/# <!-- BEGIN EXPOSED RESOURCES PROTECTION -->/,/# <!-- END EXPOSED RESOURCES PROTECTION -->/ s/# //' "$conf"
+    sed_inplace '/<!-- BEGIN EXPOSED RESOURCES PROTECTION -->/d' "$conf"
+    sed_inplace '/<!-- END EXPOSED RESOURCES PROTECTION -->/d' "$conf"
+  done
+
+  sed_inplace 's/<rule name="Disallow sensitive directories" enabled="false"/<rule name="Disallow sensitive directories" enabled="true"/g' web.config
+fi
+
+# Directories 755, files 644, and only the CLI entry points executable.
+find . -type d -exec chmod 755 {} +
+find . -type f -exec chmod 644 {} +
+chmod 755 flarum vendor/bin/*
+
+# --- Archives ---------------------------------------------------------------
+
+step "creating archives"
+rm -f "$OUTPUT_DIR/$FILE_NAME.tar.gz" "$OUTPUT_DIR/$FILE_NAME.zip"
+
+# Owned by www-data when extracted as root. GNU tar (CI) and bsdtar (macOS)
+# spell the options differently.
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  owner_opts=(--owner=www-data --group=www-data)
+else
+  owner_opts=(--uname=www-data --gname=www-data)
+fi
+shopt -s dotglob
+tar -czf "$OUTPUT_DIR/$FILE_NAME.tar.gz" "${owner_opts[@]}" -- *
+zip -q -r "$OUTPUT_DIR/$FILE_NAME.zip" -- *
+shopt -u dotglob
+
+php -r '
+  [$_, $out, $core, $skeleton, $php, $bundle] = $argv;
+  $lock = json_decode(file_get_contents("composer.lock"), true);
+  file_put_contents($out, json_encode([
+    "core" => $core,
+    "skeleton" => $skeleton,
+    "php" => $php,
+    "bundle" => $bundle === "" ? "default" : $bundle,
+    "packages" => count($lock["packages"]),
+  ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES).PHP_EOL);
+' "$OUTPUT_DIR/meta/$FILE_NAME.json" "$CORE_VERSION" "$SKELETON_VERSION" "$PHP_RUNNING" "$BUNDLE_NAME"
+
+step "built $FILE_NAME (core $CORE_VERSION, skeleton $SKELETON_VERSION)"
+ls -l "$OUTPUT_DIR/$FILE_NAME".*

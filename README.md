@@ -1,15 +1,42 @@
 # Flarum Installation Packages
-This repository contains installable package for multiple Flarum versions on different PHP versions. They are auto generated on every new release.
 
-> **Note**
-> The packages come with a bundled package manager, if you do not wish to have the package manager, [install Flarum from the CLI](https://docs.flarum.org/install).
+Ready-to-unpack archives of Flarum, for hosts without SSH access or Composer (most shared hosting). Each archive holds Flarum, its bundled extensions and the extension manager, with every dependency already installed for one PHP version.
+
+If you can use the command line, [install Flarum with Composer](https://docs.flarum.org/install) instead.
 
 ## Download
-* Navigate to the `packages` directory.
-* Navigate to the directory of the desired flarum version.
-* Download the package file associated with your web server's PHP version.
+
+Download the archives from the [releases](https://github.com/flarum/installation-packages/releases). Each release holds the latest Flarum version of a major line, with an archive for every supported PHP version:
+
+| Archive | Use it when |
+|---|---|
+| `flarum-<version>-php<X.Y>` | you can point your web root at Flarum's `public` directory |
+| `flarum-<version>-no-public-dir-php<X.Y>` | you cannot change the web root (the files of `public` are at the top level, and the rest of the install is blocked from the web) |
+
+Pick the archive for the PHP version your host runs. `SHA256SUMS` in each release lists the checksums.
 
 ## Usage
-* Extract the package to your web server's document root.
-* Open the website in your web browser.
-* Proceed with the installation process.
+
+1. Unpack the archive into your web root.
+2. Open the site in your browser.
+3. Follow the installer.
+
+See [Installing by unpacking an archive](https://docs.flarum.org/install#installing-by-unpacking-an-archive) for details.
+
+## How the archives are built
+
+The [build workflow](.github/workflows/build.yml) runs when Flarum publishes a release, or by hand. For each PHP version and layout it:
+
+1. builds the archive on that PHP version ([`bin/build.sh`](bin/build.sh)): the skeleton released with the Flarum version, `flarum/core` pinned to that version, and the newest compatible dependencies;
+2. fails if `composer audit` reports a security advisory for any locked package;
+3. unpacks the archive, loads the web installer, installs Flarum with every bundled extension, and loads the forum and its API ([`bin/smoke-test.sh`](bin/smoke-test.sh)).
+
+When every archive passes, they are published as the assets of the release for that version ([`bin/publish-release.sh`](bin/publish-release.sh)), and the download table in the Flarum docs is updated ([`bin/update-docs-table.sh`](bin/update-docs-table.sh)).
+
+The PHP versions for each major line are in [`versions.json`](versions.json).
+
+To build and test without publishing, run the workflow with **Publish** turned off. To build one archive locally on the PHP you have installed:
+
+```sh
+FLARUM_VERSION=v2.1.0 BUNDLE_NAME=no-public-dir OUTPUT_DIR=dist bin/build.sh
+```
