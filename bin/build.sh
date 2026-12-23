@@ -77,6 +77,8 @@ fi
 FLARUM_MAJOR_LINE=$(get_major_line $FLARUM_VERSION)
 FLARUM_FULL_VERSION=$(get_full_version $FLARUM_VERSION)
 STABILITY_TAG=$(get_stability_tag $FLARUM_VERSION)
+# The exact flarum/core version to package, without the leading 'v' (2.0.0-rc.1).
+FLARUM_CORE_VERSION=${FLARUM_FULL_VERSION#v}
 
 # default to stable if empty
 if [ -z "$STABILITY_TAG" ]; then
@@ -102,7 +104,16 @@ for php in $PHP_VERSIONS; do
   # is expressed via --stability, NOT baked into the constraint — `^2.0-rc` is
   # not a valid constraint and fails on some Composer versions.
   FLARUM_COMPOSER_VERSION=${FLARUM_MAJOR_LINE//.x/.0}
-  composer create-project flarum/flarum:^$FLARUM_COMPOSER_VERSION . --no-dev --stability=$STABILITY_TAG --no-install
+  # Use the newest skeleton released at or before the requested version: a
+  # later skeleton may require a newer core or bundle other extensions. The
+  # skeleton can carry a fourth version part (v1.8.23.1), hence `.9999` for
+  # stable releases; pre-release versions cannot take a fourth part.
+  if [[ "$STABILITY_TAG" == "stable" ]]; then
+    SKELETON_MAX_VERSION="$FLARUM_CORE_VERSION.9999"
+  else
+    SKELETON_MAX_VERSION="$FLARUM_CORE_VERSION"
+  fi
+  composer create-project "flarum/flarum:^$FLARUM_COMPOSER_VERSION <=$SKELETON_MAX_VERSION" . --no-dev --stability=$STABILITY_TAG --no-install
 
   # Install additional Extensions.
   if [[ "$COMPOSER_PACKAGES" != "" ]]; then
@@ -115,9 +126,24 @@ for php in $PHP_VERSIONS; do
   composer config prefer-stable true
   composer config minimum-stability $STABILITY_TAG
 
-  # Run composer install.
-  echo -e "$style - running composer install $reset"
-  composer install --no-dev
+  # Resolve and install the dependencies, pinning flarum/core to the requested
+  # release. `--with` is a temporary constraint for this resolution only: the
+  # shipped composer.json keeps its `^X.0` requirement, so the bundled
+  # extension manager can still update the forum later. Without the pin the
+  # build would install the newest release of the major line, whatever
+  # version was asked for.
+  echo -e "$style - resolving dependencies for flarum/core $FLARUM_CORE_VERSION $reset"
+  composer update --no-dev --no-interaction --with=flarum/core:$FLARUM_CORE_VERSION
+
+  # Refuse to package anything other than the requested release.
+  INSTALLED_CORE_VERSION=$(php -r '
+    foreach (json_decode(file_get_contents("composer.lock"), true)["packages"] as $p) {
+      if ($p["name"] === "flarum/core") { echo ltrim($p["version"], "v"); }
+    }')
+  if [[ "$INSTALLED_CORE_VERSION" != "$FLARUM_CORE_VERSION" ]]; then
+    echo "::error::Requested flarum/core $FLARUM_CORE_VERSION but resolved '$INSTALLED_CORE_VERSION'."
+    exit 1
+  fi
 
   # Suffix if the bundle is not empty
   BUNDLE_SUFFIX=""
@@ -163,8 +189,11 @@ for php in $PHP_VERSIONS; do
     sed -i 's/<rule name="Disallow sensitive directories" enabled="false"/<rule name="Disallow sensitive directories" enabled="true"/g' web.config
   fi
 
-  # Before zipping, set the correct permissions.
-  chmod -R 755 .
+  # Before zipping, set the permissions: directories 755, files 644, and only
+  # the CLI entry points executable.
+  find . -type d -exec chmod 755 {} +
+  find . -type f -exec chmod 644 {} +
+  chmod 755 flarum vendor/bin/*
 
   # Create installation packages.
   # tar.gz format.
