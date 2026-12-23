@@ -1,0 +1,65 @@
+name: Refresh Flarum Install Packages
+
+# Daily: build the latest release of each major line in versions.json when it
+# has no release here yet, its archives are a week old, or its dependencies
+# have a security advisory. See bin/refresh-plan.sh.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild the latest release of every major line'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      versions: ${{ steps.plan.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4'
+          coverage: none
+          tools: composer:v2
+
+      - name: Decide what to build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || 'false' }}
+        run: |
+          versions=$(bin/refresh-plan.sh 2> plan.log) || { cat plan.log; exit 1; }
+          cat plan.log
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          {
+            echo '```'
+            grep -vE '^\s*$' plan.log | grep -E '^v[0-9]|advisory in' || true
+            echo '```'
+            echo "Building: $versions"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build ${{ matrix.version }}
+    needs: plan
+    if: needs.plan.outputs.versions != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.plan.outputs.versions) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      flarum_version: ${{ matrix.version }}
+    secrets: inherit
