@@ -102,6 +102,16 @@ composer create-project "flarum/flarum:^$MAJOR.0 <=$SKELETON_MAX_VERSION" . \
   --no-dev --no-install --no-interaction --stability="$STABILITY" 2>&1 | tee "$WORKSPACE/create-project.log"
 SKELETON_VERSION=$(sed -nE 's/^Installing flarum\/flarum \(v?([^)]+)\).*/\1/p' "$WORKSPACE/create-project.log" | head -1)
 
+# The skeleton of a minor release is tagged separately, and can follow the
+# core release by some time. Until it exists, the constraint above settles on
+# the previous minor's skeleton, which may lack newly bundled extensions:
+# fail instead, and build once the skeleton is out.
+major_minor() { echo "$1" | cut -d. -f1-2; }
+if [[ "$(major_minor "$SKELETON_VERSION")" != "$(major_minor "$CORE_VERSION")" ]]; then
+  echo "::error::No flarum/flarum skeleton for $(major_minor "$CORE_VERSION") yet (found $SKELETON_VERSION). Build again once it is published."
+  exit 1
+fi
+
 if [[ "$BUNDLE_VALUE" != "default" ]]; then
   step "adding bundle packages: $BUNDLE_VALUE"
   packages=()
