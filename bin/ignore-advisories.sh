@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 #
-# Adds the advisories that versions.json ignores for a major line to the
-# `audit.ignore` of the composer.json in the current directory, next to those
-# the skeleton already lists.
-#
-# They are ignored only to build and audit the archives: the composer.json
-# this changes must never be shipped.
+# Makes Composer ignore the advisories versions.json lists for a major line, in
+# the current directory. Only for building and auditing: never ship the
+# composer.json this changes.
 #
 # Usage:
 #   bin/ignore-advisories.sh 1

@@ -136,8 +136,8 @@ cp composer.json "$WORKSPACE/composer.json"
 "$ROOT/bin/ignore-advisories.sh" "$MAJOR"
 
 # Pin flarum/core with a temporary constraint for this resolution only: the
-# shipped composer.json keeps its `^X.0` requirement, so the bundled extension
-# manager can still update the forum later.
+# shipped composer.json keeps its own requirement, so the bundled extension
+# manager is not held to this release.
 step "resolving dependencies for flarum/core $CORE_VERSION on PHP $PHP_RUNNING"
 composer update --no-dev --no-interaction --with="flarum/core:$CORE_VERSION"
 

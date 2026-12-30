@@ -45,7 +45,7 @@ A rebuild replaces the assets of the release, so the download links stay the sam
 
 The PHP versions for each major line are in [`versions.json`](versions.json).
 
-Its `ignore_advisories` lists advisories with no fixed release for that major line, which would otherwise stop every build. They are ignored only while building and auditing the archives. The `composer.json` in the archives does not ignore them, so Composer still reports them to the forum's admin.
+Its `ignore_advisories` lists advisories with no fixed release for that major line, which would otherwise stop every build. They are ignored only while building and auditing the archives. The `composer.json` in the archives does not ignore them, so Composer refuses to install or update extensions on the forum until its admin decides to add the entry themselves. For Flarum 1, see [the advisory for Flarum itself](https://docs.flarum.org/1.x/update#the-advisory-for-flarum-itself).
 
 To build and test without publishing, run the build workflow with **Publish** turned off. To build one archive locally on the PHP you have installed:
 
