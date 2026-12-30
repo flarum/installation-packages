@@ -3,6 +3,9 @@
         "php": ["8.3", "8.4", "8.5", "8.6"]
     },
     "1": {
-        "php": ["8.3", "8.4", "8.5"]
+        "php": ["8.3", "8.4", "8.5"],
+        "ignore_advisories": {
+            "PKSA-1jkk-vp1c-nj8k": "GHSA-3xhh-7mrv-c865: flarum/core 1.x has no fixed release."
+        }
     }
 }

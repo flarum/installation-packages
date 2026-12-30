@@ -30,9 +30,12 @@
 #
 # The build fails if Composer resolves a flarum/core other than the requested
 # release, or if `composer audit` reports a security advisory for any locked
-# package.
+# package. Advisories that the skeleton's `audit.ignore` or versions.json lists
+# don't count.
 
 set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 : "${FLARUM_VERSION:?FLARUM_VERSION is required (e.g. v2.1.0)}"
 BUNDLE_NAME=${BUNDLE_NAME:-}
@@ -127,9 +130,14 @@ fi
 composer config prefer-stable true
 composer config minimum-stability "$STABILITY"
 
+# The advisories versions.json ignores apply to this build only: the original
+# composer.json is put back before packaging.
+cp composer.json "$WORKSPACE/composer.json"
+"$ROOT/bin/ignore-advisories.sh" "$MAJOR"
+
 # Pin flarum/core with a temporary constraint for this resolution only: the
-# shipped composer.json keeps its `^X.0` requirement, so the bundled extension
-# manager can still update the forum later.
+# shipped composer.json keeps its own requirement, so the bundled extension
+# manager is not held to this release.
 step "resolving dependencies for flarum/core $CORE_VERSION on PHP $PHP_RUNNING"
 composer update --no-dev --no-interaction --with="flarum/core:$CORE_VERSION"
 
@@ -147,10 +155,12 @@ if [[ "$INSTALLED_CORE_VERSION" != "$CORE_VERSION" ]]; then
 fi
 
 # Composer already refuses to install versions with known advisories, unless
-# the skeleton's `audit.ignore` lists them. Audit the lock as well, so the
-# build stops if anything slips through.
+# they are ignored. Audit the lock as well, so the build stops if anything
+# slips through.
 step "auditing locked packages"
 composer audit --locked --no-interaction --abandoned=report
+
+mv "$WORKSPACE/composer.json" composer.json
 
 # --- Layout -----------------------------------------------------------------
 

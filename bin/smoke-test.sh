@@ -17,6 +17,8 @@
 
 set -euo pipefail
 
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+
 ARCHIVE=${1:?Usage: bin/smoke-test.sh <archive.zip|archive.tar.gz>}
 DB_HOST=${DB_HOST:-127.0.0.1}
 DB_PORT=${DB_PORT:-3306}
@@ -92,6 +94,10 @@ step "checking the layout and permissions"
 
 for f in composer.json composer.lock flarum site.php extend.php vendor/autoload.php storage; do
   [[ -e "$f" ]] || fail "missing $f"
+done
+
+for advisory in $(jq -r '.[].ignore_advisories // {} | keys[]' "$ROOT/versions.json"); do
+  ! grep -qF "$advisory" composer.json || fail "composer.json ignores $advisory, which only the build may"
 done
 
 executables=$(find . -type f -perm -u+x ! -path ./flarum ! -path './vendor/bin/*' | head -5)

@@ -8,7 +8,8 @@
 #   - its archives are older than MAX_AGE_DAYS (default 7), so they pick up
 #     dependency fixes;
 #   - `composer audit` reports an advisory for the composer.lock of any of its
-#     archives, or the release has no composer-locks.tar.gz to audit;
+#     archives (other than those the skeleton or versions.json ignores), or
+#     the release has no composer-locks.tar.gz to audit;
 #   - FORCE is true.
 #
 # Usage:
@@ -37,16 +38,20 @@ age_in_days() {
   php -r 'echo intdiv(time() - strtotime($argv[1]), 86400);' "$1"
 }
 
-# Exits non-zero if any archive's lock file has an advisory, or there is
-# nothing to audit.
+# Exits non-zero if any archive's lock file has an advisory that is not
+# ignored, or there is nothing to audit.
 audit_release() {
-  local tag=$1 dir="$WORK/locks-$1"
+  local tag=$1 major=$2 dir="$WORK/locks-$1"
   mkdir -p "$dir"
   gh release download "$tag" --repo "$REPO" --pattern composer-locks.tar.gz --dir "$dir" 2> /dev/null || return 1
   tar -xzf "$dir/composer-locks.tar.gz" -C "$dir"
   local found=0 failed=0
   for lock in "$dir"/*/composer.lock; do
     found=1
+    if ! (cd "$(dirname "$lock")" && "$ROOT/bin/ignore-advisories.sh" "$major" >&2); then
+      log "  could not apply the advisories versions.json ignores"
+      return 1
+    fi
     if ! composer audit --locked --no-interaction --abandoned=report --format=summary \
         --working-dir="$(dirname "$lock")" >&2; then
       log "  advisory in $(basename "$(dirname "$lock")")"
@@ -86,13 +91,13 @@ for major in $(jq -r 'keys[]' "$ROOT/versions.json"); do
     continue
   fi
 
-  if ! audit_release "$tag"; then
+  if ! audit_release "$tag" "$major"; then
     log "$tag: advisories in its dependencies, or no lock files to audit"
     build+=("$tag")
     continue
   fi
 
-  log "$tag: up to date (built $age days ago, no advisories)"
+  log "$tag: up to date (built $age days ago, no unignored advisories)"
 done
 
 if [[ ${#build[@]} -eq 0 ]]; then

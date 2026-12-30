@@ -26,6 +26,7 @@ TAG="v${FLARUM_VERSION#v}"
 VERSION="${TAG#v}"
 MAJOR="${VERSION%%.*}"
 REPO="$GITHUB_REPOSITORY"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 cd "$PACKAGES_DIR"
 shopt -s nullglob
@@ -76,6 +77,10 @@ skeleton=$(php -r '
   foreach (glob("meta/*.json") as $f) { $v[] = json_decode(file_get_contents($f), true)["skeleton"]; }
   echo implode(", ", array_unique($v));
 ')
+audit_exceptions=$(jq -r --arg m "$MAJOR" '
+  .[$m].ignore_advisories // {} | [.[]] | select(length > 0)
+  | ", other than those explained in its `composer.json`, and " + (map(rtrimstr(".")) | join("; "))
+' "$ROOT/versions.json")
 built=$(date -u +%Y-%m-%d)
 notes=$(mktemp)
 trap 'rm -f "$notes"' EXIT
@@ -90,7 +95,10 @@ trap 'rm -f "$notes"' EXIT
   echo "$rows"
   echo
   echo "- \`flarum/core\` $VERSION, skeleton \`flarum/flarum\` $skeleton, with the extension manager bundled."
-  echo "- Built $built${RUN_URL:+ by [this workflow run]($RUN_URL)}. Every archive passed \`composer audit\` (no known security advisories at build time) and a smoke test: web installer, command-line install with every bundled extension enabled, forum and API."
+  echo "- Built $built${RUN_URL:+ by [this workflow run]($RUN_URL)}. Every archive passed \`composer audit\` (no known security advisories at build time$audit_exceptions) and a smoke test: web installer, command-line install with every bundled extension enabled, forum and API."
+  if [[ -n "$audit_exceptions" ]]; then
+    echo "- **Before you install or update extensions:** Composer 2.9 and later refuse to until you add the advisory above to your \`composer.json\`. See [Blocked by security advisories](https://docs.flarum.org/$MAJOR.x/update#blocked-by-security-advisories)."
+  fi
   echo "- SHA-256 checksums are in \`SHA256SUMS\`."
 } > "$notes"
 
